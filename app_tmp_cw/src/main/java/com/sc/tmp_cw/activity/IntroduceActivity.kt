@@ -13,6 +13,7 @@ import com.alibaba.android.arouter.facade.annotation.Route
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.bumptech.glide.load.resource.bitmap.RoundedCorners
+import com.bumptech.glide.signature.ObjectKey
 import com.google.android.exoplayer2.MediaItem
 import com.google.android.exoplayer2.Player
 import com.google.android.exoplayer2.SimpleExoPlayer
@@ -92,14 +93,15 @@ class IntroduceActivity : CWBaseBindingActivity<ActivityIntroduceBinding, Introd
         val callback = { item: FileBean ->
             val path = "file://" + item.path
             // Glide 会自动在后台线程加载,不需要 runOnUiThread
+            // 签名带上修改时间+大小:同名文件被运营替换后缓存自动失效,避免一直显示旧图
+            val imgFile = File(item.path)
             val glideRequest = Glide.with(binding!!.imageView)
                 .load(path)
                 .override(960, 540) // 限制最大尺寸,避免加载过大的图片
                 .centerInside() // 保持比例居中显示
-//                .skipMemoryCache(false) // 启用内存缓存
                 .skipMemoryCache(true) // 跳过内存缓存
-                .diskCacheStrategy(DiskCacheStrategy.NONE) // 禁用磁盘缓存
-                .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL) // 启用磁盘缓存
+                .diskCacheStrategy(DiskCacheStrategy.RESOURCE) // 原图就在盘上,只缓存降采样结果
+                .signature(ObjectKey("${imgFile.lastModified()}_${imgFile.length()}"))
                 .placeholder(android.R.color.transparent) // 设置透明占位,避免闪烁
 
             // flavorB 时添加圆角
@@ -108,17 +110,20 @@ class IntroduceActivity : CWBaseBindingActivity<ActivityIntroduceBinding, Introd
                 // 方案K: 先用卡片小图占位,转场落位时即有内容,大图加载完成后自然替换(近似thumb→大图crossfade)
                 val thumb = IntroduceViewModel.fileBean
                 if (thumb != null && thumb.path.isNotEmpty()) {
+                    val thumbFile = File(thumb.path)
                     glideRequest.thumbnail(
                             Glide.with(binding!!.imageView)
                                 .load("file://" + thumb.path)
                                 .dontAnimate()
+                                .signature(ObjectKey("${thumbFile.lastModified()}_${thumbFile.length()}"))
                                 .transform(RoundedCorners(24)))
                 }
             }
 
             glideRequest.into(binding!!.imageView)
 
-            val item3 = IntroduceViewModel.textList?.find { it.name.startsWith(IntroduceViewModel.fileBean!!.name) }
+            // txt与小图同名,仅扩展名不同
+            val item3 = IntroduceViewModel.textList?.find { it.name == IntroduceViewModel.fileBean!!.name }
             var msg = resources.getString(R.string.no_introduce)
             if (item3 != null) {
                 viewModel.viewModelScope.launch(Dispatchers.IO) {
@@ -135,10 +140,11 @@ class IntroduceActivity : CWBaseBindingActivity<ActivityIntroduceBinding, Introd
             }
         }
         viewModel.titleObs.set(IntroduceViewModel.fileBean!!.name)
-        val item = IntroduceViewModel.bigList?.find { it.name.startsWith(IntroduceViewModel.fileBean!!.name) }
+        // 大图按约定精确匹配「小图名_big」:startsWith前缀匹配会在名字互为前缀时取到别家大图
+        val item = IntroduceViewModel.bigList?.find { it.name == IntroduceViewModel.fileBean!!.name + "_big" }
         if (item == null) {
-            // 判断视频有没有
-            val item2 = IntroduceViewModel.videoList?.find { it.name.startsWith(IntroduceViewModel.fileBean!!.name) }
+            // 判断视频有没有(视频与小图同名,仅扩展名不同)
+            val item2 = IntroduceViewModel.videoList?.find { it.name == IntroduceViewModel.fileBean!!.name }
             if (item2 != null) {
                 viewModel.typeObs.set(false)
                 initPlayer()

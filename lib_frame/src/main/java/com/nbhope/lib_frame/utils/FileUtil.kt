@@ -14,6 +14,53 @@ object FileUtil {
     val PICTURES_EXTENSIONS = arrayListOf(".jpg", ".png")
     val TEXT_EXTENSIONS = arrayListOf(".txt", ".log")
 
+    /**
+     * 文件名排序比较器:拼音序(英文在前、中文按拼音),连续数字段按自然序(img_2 < img_10)
+     */
+    private val fileNameCollator = java.text.Collator.getInstance(java.util.Locale.CHINESE)
+
+    /**
+     * 按数字/非数字切段,用于自然序比较
+     */
+    private fun tokenizeName(s: String): List<String> {
+        val tokens = mutableListOf<String>()
+        var i = 0
+        while (i < s.length) {
+            val digit = s[i].isDigit()
+            val start = i
+            while (i < s.length && s[i].isDigit() == digit) i++
+            tokens.add(s.substring(start, i))
+        }
+        return tokens
+    }
+
+    /**
+     * 名称比较:非数字段按拼音(Collator,英文在前、中文按拼音混排),
+     * 数字段去掉前导零后按数值比较(img_2 < img_10);拼音完全一致时按原文兜底,保证结果稳定
+     */
+    @JvmStatic
+    fun compareFileName(a: String, b: String): Int {
+        val ta = tokenizeName(a)
+        val tb = tokenizeName(b)
+        val n = minOf(ta.size, tb.size)
+        for (i in 0 until n) {
+            val xa = ta[i]
+            val xb = tb[i]
+            if (xa[0].isDigit() && xb[0].isDigit()) {
+                val na = xa.trimStart('0')
+                val nb = xb.trimStart('0')
+                if (na.length != nb.length) return na.length - nb.length
+                if (na != nb) return na.compareTo(nb)
+            } else {
+                val c = fileNameCollator.compare(xa, xb)
+                if (c != 0) return c
+            }
+        }
+        if (ta.size != tb.size) return ta.size - tb.size
+        // 分段比较全部相等(如 "01" 与 "1"):按拼音整体兜底
+        return fileNameCollator.compare(a, b)
+    }
+
     @JvmStatic
     fun isFileExist(filePath: String?): Boolean {
         if (TextUtils.isEmpty(filePath)) {
@@ -116,8 +163,9 @@ object FileUtil {
     }
 
     fun getDicVideoImageByExs(path: String): List<File> {
-        val exs = VIDEO_EXTENSIONS
-        exs.addAll(PICTURES_EXTENSIONS)
+        // 合并到新列表:不能 addAll 到静态 VIDEO_EXTENSIONS,那会原地修改共享常量,
+        // 重复调用持续膨胀,并污染其他按 VIDEO_EXTENSIONS 过滤"视频列表"的调用方
+        val exs = VIDEO_EXTENSIONS + PICTURES_EXTENSIONS
         System.out.println("getDicVideoImageByExs exs ${exs.size}")
         return getDicFilesByExs(exs, path)
     }
@@ -146,6 +194,8 @@ object FileUtil {
                 }
             }
         }
+        // 统一按文件名 A-Z 排序:拼音序 + 数字自然序,屏蔽 listFiles() 的文件系统内部顺序
+        files.sortWith { a, b -> compareFileName(a.name, b.name) }
         return files
     }
 
@@ -171,6 +221,8 @@ object FileUtil {
                 }
             }
         }
+        // 统一按文件名 A-Z 排序:拼音序 + 数字自然序,屏蔽 listFiles() 的文件系统内部顺序
+        files.sortWith { a, b -> compareFileName(a.name, b.name) }
         return files
     }
 

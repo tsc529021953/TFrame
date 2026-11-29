@@ -5,6 +5,7 @@
 
     <androidx.constraintlayout.widget.ConstraintLayout
             style="@style/ly_no_title"
+            android:layout_marginTop="0dp"
             >
 
         <!-- 瓦片式大图控件：按缩放级别分块解码8K原图，双指缩放/拖动自带，放大不糊不OOM -->

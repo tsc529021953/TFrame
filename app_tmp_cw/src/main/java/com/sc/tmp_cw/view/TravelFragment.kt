@@ -97,7 +97,8 @@ class TravelFragment: BaseBindingFragment<FragmentTravelBinding, TravelViewModel
     override fun onItemClick(item: FileBean, sharedIv: View?) {
         if (FlavorConfigUtil.isFlavorB() && sharedIv != null) {
             // 方案2: 视频条目仍走全屏播放页;图片条目在本页浮层展示
-            val video = viewModel.videoList?.find { it.name.startsWith(item.name) }
+            // 视频与小图同名:精确匹配,前缀匹配会把名字互为前缀的图片条目误判成视频
+            val video = viewModel.videoList?.find { it.name == item.name }
             if (video != null) {
                 jumpToIntroduce(item)
             } else {

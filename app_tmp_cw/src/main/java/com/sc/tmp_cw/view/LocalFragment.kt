@@ -1,6 +1,7 @@
 package com.sc.tmp_cw.view
 
 import android.view.Gravity
+import androidx.drawerlayout.widget.DrawerLayout
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.exoplayer2.PlaybackException
 import com.google.android.exoplayer2.Player
@@ -40,6 +41,8 @@ class LocalFragment: BaseBindingFragment<FragmentLocalVideoBinding, LocalViewMod
 
 
     override fun subscribeUi() {
+        // 禁止手势滑出抽屉，只能通过 list_btn 点击打开
+        binding.drawerLy.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
         binding.listBtn.setOnClickListener {
             binding.drawerLy.openDrawer(Gravity.LEFT)
         }

@@ -17,6 +17,7 @@ import android.widget.TextView
 import androidx.fragment.app.Fragment
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.resource.bitmap.RoundedCorners
+import com.bumptech.glide.signature.ObjectKey
 import com.nbhope.lib_frame.bean.FileBean
 import com.nbhope.lib_frame.utils.FileUtil
 import com.sc.tmp_cw.R
@@ -25,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.io.File
 
 /** 页内详情浮层的视图集合(各fragment布局中同名浮层) */
 class DetailOverlayViews(
@@ -70,18 +72,25 @@ class InPageDetailController(
         views.rootLy.animate().alpha(1f).setDuration(550)
                 .setInterpolator(DecelerateInterpolator()).start()
         // 大图:优先bigList大图,无则用卡片图(此时落位后直接硬切,不做交叉渐变);
-        // 小图作占位避免大图未就绪时空白
-        val big = bigList?.find { it.name.startsWith(item.name) }
+        // 小图作占位避免大图未就绪时空白;按约定精确匹配「小图名_big」,前缀匹配会取到别家大图
+        val big = bigList?.find { it.name == item.name + "_big" }
+        val bigFile = File((big ?: item).path)
+        val cardFile = File(item.path)
+        // 签名带上修改时间+大小:同名文件被运营替换后缓存自动失效,避免一直显示旧图
+        val signature = ObjectKey("${bigFile.lastModified()}_${bigFile.length()}")
+        val cardSignature = ObjectKey("${cardFile.lastModified()}_${cardFile.length()}")
         views.iv.alpha = 0f
         Glide.with(fragment)
-                .load("file://" + (big ?: item).path)
+                .load("file://" + bigFile.path)
                 .override(960, 540)
                 .centerInside()
                 .transform(RoundedCorners(24))
+                .signature(signature)
                 .thumbnail(Glide.with(fragment)
-                        .load("file://" + item.path)
+                        .load("file://" + cardFile.path)
                         .dontAnimate()
-                        .transform(RoundedCorners(24)))
+                        .transform(RoundedCorners(24))
+                        .signature(cardSignature))
                 .into(views.iv)
         // 标题/副标题/竖线/正文:统一在txt读取完成后赋值并浮现(见loadText)
         loadText(item, textList)
@@ -99,7 +108,7 @@ class InPageDetailController(
     }
 
     /**
-     * 标题/副标题/正文:异步读取textList文件(按名称前缀匹配),
+     * 标题/副标题/正文:异步读取textList文件(txt与小图同名,精确匹配),
      * 第一行→标题,第二行→副标题,其余→正文;
      * 无txt(或读取失败)时标题用图片名、副标题为空字符串。
      * 读取完成后依次浮现(标题不早于450ms,正文不早于850ms)
@@ -109,7 +118,7 @@ class InPageDetailController(
         views.subtitleTv.text = ""
         views.textTv.text = ""
         scope.launch(Dispatchers.IO) {
-            val textItem = textList?.find { it.name.startsWith(item.name) }
+            val textItem = textList?.find { it.name == item.name }
             var title: String? = null
             var subtitle: String? = null
             var content: String? = null

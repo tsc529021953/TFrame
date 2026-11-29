@@ -9,6 +9,7 @@ import com.nbhope.lib_frame.base.BaseViewModel
 import com.sc.tmp_cw.R
 import com.sc.tmp_cw.constant.MessageConstant
 import com.sc.tmp_cw.databinding.FragmentLineBinding
+import com.sc.tmp_cw.utils.FlavorConfigUtil
 import timber.log.Timber
 import java.io.File
 
@@ -92,6 +93,8 @@ class LineFragment: BaseBindingFragment<FragmentLineBinding, BaseViewModel>() {
     /** 还原初始缩放: 中心显式取图片中心,不用 getCenter()——那返回的是"当前视图中心压在源图的位置",
      * 即上次浏览停留处,用它重开会停在上次位置; 尺寸未就绪(回调早于首次布局)时延后重试 */
     private fun applyInitialScale() {
+        // 初始缩放定位是 flavorB 需求;flavorA 保持默认完整显示(CENTER_INSIDE)且重开时停留上次位置
+        if (!FlavorConfigUtil.isFlavorB()) return
         val view = binding.lineIv
         if (view.width == 0 || view.sWidth == 0) {
             view.post { applyInitialScale() }

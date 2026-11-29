@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Looper
+import android.content.res.Resources
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -37,6 +39,7 @@ import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import me.jessyan.autosize.AutoSizeCompat
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -97,6 +100,25 @@ class MainActivity : BaseBindingActivity<ActivityMainBinding, MainViewModel>(), 
 
     @Inject
     lateinit var networkCallback: NetworkCallback
+
+    /**
+     * AndroidAutoSize 自动模式只在 Activity 创建时适配一次;MainActivity 是常驻
+     * singleTask 宿主,车机冷启动时显示参数就绪晚于进程启动的话,错误的 density
+     * 不会再被刷新(所有互动页 fragment 都在本页内,不会触发重建)。
+     * 这里在每次资源访问时重新适配,显示就绪后(库的 onConfigurationChanged
+     * 会更新缓存屏宽)自动恢复正确密度。
+     * 注意:autoConvertDensity 要求主线程,需挡掉子线程的 getResources() 调用。
+     */
+    override fun getResources(): Resources {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try {
+                AutoSizeCompat.autoConvertDensityOfGlobal(super.getResources())
+            } catch (e: Exception) {
+                Timber.e(e, "autoConvertDensityOfGlobal fail")
+            }
+        }
+        return super.getResources()
+    }
 
     private lateinit var mNavHostFragment: NavHostFragment
 
