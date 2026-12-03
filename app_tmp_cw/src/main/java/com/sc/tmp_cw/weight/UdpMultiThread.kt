@@ -31,7 +31,8 @@ class UdpMultiThread constructor(
 
     private var mcSocket: MulticastSocket? = null
 
-    /** 运行标记位 */
+    /** 运行标记位(跨线程读写,须volatile保证close()所在线程立即可见) */
+    @Volatile
     private var isRun = false
 
     override fun run() {
@@ -68,7 +69,13 @@ class UdpMultiThread constructor(
         while (isRun) {
             // 循环等待接收
             packet = DatagramPacket(by, by.size)
-            mcSocket?.receive(packet)
+            try {
+                mcSocket?.receive(packet)
+            } catch (e: Exception) {
+                // socket被close()主动关闭(正常停止)或网络层异常,都退出循环走closeFun清理;
+                // 原实现receive无兜底,网络异常会直接炸线程且跳过socket清理
+                break
+            }
 
             // 拿到广播地址
             val address = packet.address.toString().replace("/", "")
@@ -114,5 +121,12 @@ class UdpMultiThread constructor(
 
     override fun close() {
         isRun = false
+        // 只置标志无法唤醒阻塞在receive()里的线程(PISC静默期会永久滞留),
+        // 必须关socket让receive抛异常退出;重复close幂等
+        try {
+            mcSocket?.close()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
     }
 }

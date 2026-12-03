@@ -61,6 +61,17 @@ class StreamMediaFragment: BaseBindingFragment<FragmentStreamMediaBinding, Strea
         viewModel.player?.pause()
     }
 
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        // KeepStateNavigator隐藏本页时暂停、重新显示时恢复,
+        // 否则URL变更回调仍会prepare+play造成后台出声
+        if (hidden) {
+            viewModel.player?.pause()
+        } else if (!viewModel.rtspURL.isNullOrEmpty() && isAdded) {
+            viewModel.player?.play()
+        }
+    }
+
     override fun initData() {
         initPlayer()
         LiveEBUtil.regist(RemoteMessageEvent::class.java, this, listener)
@@ -70,6 +81,13 @@ class StreamMediaFragment: BaseBindingFragment<FragmentStreamMediaBinding, Strea
     override fun onDestroy() {
         super.onDestroy()
         LiveEBUtil.unRegist(RemoteMessageEvent::class.java, listener)
+        // 播放器必须显式释放;rtspUrlObs回调挂在常驻Service的Observable上,
+        // 不移除会强持已销毁Fragment+player,整条引用链无法GC
+        rtspUrlCallback?.let { callback ->
+            TmpServiceDelegate.service()?.rtspUrlObs?.removeOnPropertyChangedCallback(callback)
+        }
+        rtspUrlCallback = null
+        viewModel.player?.release()
     }
 
     private fun initPlayer() {
@@ -99,6 +117,9 @@ class StreamMediaFragment: BaseBindingFragment<FragmentStreamMediaBinding, Strea
 
     }
 
+    /** rtspUrlObs回调引用(onDestroy时反注册用) */
+    private var rtspUrlCallback: Observable.OnPropertyChangedCallback? = null
+
     fun initListener() {
         if (TmpServiceDelegate.service() == null) return
         val callback = {
@@ -111,15 +132,19 @@ class StreamMediaFragment: BaseBindingFragment<FragmentStreamMediaBinding, Strea
             callback.invoke()
         } else if (!viewModel.initListener) {
             viewModel.initListener = true
-            TmpServiceDelegate.service()!!.rtspUrlObs.addOnPropertyChangedCallback(object : Observable.OnPropertyChangedCallback() {
+            val propertyCallback = object : Observable.OnPropertyChangedCallback() {
                 override fun onPropertyChanged(sender: Observable?, propertyId: Int) {
                     callback.invoke()
                 }
-            })
+            }
+            rtspUrlCallback = propertyCallback
+            TmpServiceDelegate.service()!!.rtspUrlObs.addOnPropertyChangedCallback(propertyCallback)
         }
     }
 
     fun onUrlLoaded() {
+        // URL变更回调可能晚于Fragment detach到达,此时requireContext()会直接抛异常
+        if (!isAdded) return
         if (!NetworkUtil.isNetworkAvailable(requireContext())) return
         val mediaSource: MediaSource = RtspMediaSource.Factory().createMediaSource(MediaItem.fromUri(viewModel.rtspURL))
         Timber.i("onUrlLoaded ${viewModel.rtspURL}")

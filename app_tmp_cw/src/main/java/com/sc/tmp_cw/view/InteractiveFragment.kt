@@ -2,6 +2,7 @@ package com.sc.tmp_cw.view
 
 import android.os.Environment
 import android.view.View
+import androidx.fragment.app.DialogFragment
 import androidx.navigation.NavController
 import androidx.navigation.fragment.NavHostFragment
 import com.alibaba.android.arouter.launcher.ARouter
@@ -20,6 +21,7 @@ import com.sc.tmp_cw.service.MessageHandler
 import com.sc.tmp_cw.utils.BigImageLoader
 import com.sc.tmp_cw.utils.FlavorConfigUtil
 import com.sc.tmp_cw.weight.KeepStateNavigator
+import timber.log.Timber
 
 /**
  * @author  tsc
@@ -60,6 +62,7 @@ class InteractiveFragment: CWBaseBindingFragment<FragmentInteractiveBinding, Bas
             if (interceptTimerByChild()) {
                 reset()
             } else {
+                dismissPasswordDialog()
                 hide()
                 MainActivity.iMain?.home()
             }
@@ -104,6 +107,21 @@ class InteractiveFragment: CWBaseBindingFragment<FragmentInteractiveBinding, Bas
             navController?.navigate(R.id.navigation_guide, null)
         } catch (e: Exception) {
             e.printStackTrace()
+        }
+    }
+
+    /**
+     * 自动回主页前关掉挂在宿主FM上的密码弹窗(InteractiveGuideFragment的设置入口):
+     * 弹窗上的触摸不会重置本页无操作定时器,超时自动回主页后弹窗会残留悬浮在
+     * 主页之上,输对密码甚至从主页直接拉起设置页
+     */
+    private fun dismissPasswordDialog() {
+        try {
+            val fm = activity?.supportFragmentManager ?: return
+            val dialog = fm.findFragmentByTag(MainActivity.TAG_PASSWORD_DIALOG)
+            (dialog as? DialogFragment)?.dismissAllowingStateLoss()
+        } catch (e: Exception) {
+            Timber.e(e, "dismissPasswordDialog fail")
         }
     }
 

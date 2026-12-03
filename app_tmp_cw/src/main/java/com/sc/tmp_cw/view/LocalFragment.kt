@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 /**
@@ -35,17 +36,25 @@ class LocalFragment: BaseBindingFragment<FragmentLocalVideoBinding, LocalViewMod
 
     var adapter: FileVideoAdapter? = null
 
+    /**
+     * Surface错误恢复流程互斥:onPlayerError可能被连续触发(坏文件每轮prepare完又抛),
+     * 不加锁时两轮恢复协程会交叉操作共享的viewModel.player(A还在轮询等READY时
+     * B已把player换成新实例,A的seekTo落到B的player上)
+     */
+    private val isSurfaceRecovering = AtomicBoolean(false)
+
     override fun linkViewModel() {
 
     }
 
 
     override fun subscribeUi() {
-        // 禁止手势滑出抽屉，只能通过 list_btn 点击打开
-        binding.drawerLy.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
         binding.listBtn.setOnClickListener {
             binding.drawerLy.openDrawer(Gravity.LEFT)
         }
+        // 暂时下线左侧播放列表:入口按钮布局里已默认gone,这里锁住抽屉挡掉
+        // 屏幕左缘手势滑出;要恢复时删掉这一行即可(程序化openDrawer不受锁影响)
+        binding.drawerLy.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
         adapter = FileVideoAdapter(viewModel.videoListObs.value ?: arrayListOf(), this)
         val ly = WrapLinearLayoutManager(requireContext(), RecyclerView.VERTICAL, false)
         binding.rv.adapter = adapter
@@ -218,6 +227,11 @@ class LocalFragment: BaseBindingFragment<FragmentLocalVideoBinding, LocalViewMod
      * 处理Surface错误，尝试恢复播放
      */
     private fun handleSurfaceError() {
+        // 互斥:已有恢复流程在跑就跳过,见isSurfaceRecovering注释
+        if (!isSurfaceRecovering.compareAndSet(false, true)) {
+            Timber.tag("LocalPlayer").w("Surface恢复进行中，跳过本次触发")
+            return
+        }
         viewModel.mScope.launch(Dispatchers.Main) {
             try {
                 Timber.tag("LocalPlayer").w("开始Surface错误恢复流程")
@@ -226,7 +240,8 @@ class LocalFragment: BaseBindingFragment<FragmentLocalVideoBinding, LocalViewMod
                 viewModel.player?.stop()
                 delay(300)
 
-                // 2. 重新初始化播放器（内部会自动rebind监听器并重置恢复计数器）
+                // 2. 重新初始化播放器（内部会自动rebind监听器;恢复计数器不再清零，
+                // 熔断由"播放成功"统一重置，防坏文件无限重建）
                 Timber.tag("LocalPlayer").d("重新初始化播放器")
                 viewModel.initPlayer()
                 delay(200)
@@ -264,6 +279,9 @@ class LocalFragment: BaseBindingFragment<FragmentLocalVideoBinding, LocalViewMod
                         Timber.tag("LocalPlayer").e(e2, "最终恢复也失败")
                     }
                 }
+            } finally {
+                // 无论成功失败都要释放互斥,否则一次异常后恢复被永久禁用
+                isSurfaceRecovering.set(false)
             }
         }
     }
@@ -290,28 +308,37 @@ class LocalFragment: BaseBindingFragment<FragmentLocalVideoBinding, LocalViewMod
         val playWhenReady = viewModel.player?.playWhenReady
         Timber.tag("LocalPlayer").d("onResume时播放器状态: state=$playerState, playWhenReady=$playWhenReady")
         
+        // 用「已add且未被导航hide」判断当前页,不能用isVisible:Activity首次onResume时
+        // 窗口尚未attach,isVisible必然为false,会误判成隐藏态导致开机视频不自动播放;
+        // isHidden只由KeepStateNavigator的show/hide驱动,不依赖窗口attach时序
+        val fragmentShown = isAdded && !isHidden
+
         // setFragmentVisibility返回true表示已恢复播放，无需checkVideo再恢复
-        val recoveredByVisibility = viewModel.setFragmentVisibility(true)
+        // 传真实页面状态而非无条件true:MainActivity恢复时若停在互动页,本Fragment是隐藏的,
+        // 无条件true会把底层视频"强制恢复"成隐藏状态空转播放
+        val recoveredByVisibility = viewModel.setFragmentVisibility(fragmentShown)
         
         val cb = {
             viewModel.mute(false)
             MainActivity.iMain?.show(arrayListOf(MainActivity.TAG_LIST))
         }
-        if (this.isVisible) {
+        if (fragmentShown) {
             cb.invoke()
         } else {
             viewModel.mScope.launch {
                 delay(1000)
                 viewModel.mScope.launch(Dispatchers.Main) {
-                    if (this@LocalFragment.isVisible) {
+                    if (this@LocalFragment.isAdded && !this@LocalFragment.isHidden) {
                         cb.invoke()
                     }
                 }
             }
         }
-        // 只有setFragmentVisibility未成功恢复时，才通过checkVideo尝试恢复
-        if (!recoveredByVisibility) {
-            viewModel.checkVideo(true, true)
+        // 可见时才需要checkVideo兜底(隐藏时其checkPlay分支会play()后台空转);
+        // checkPlay只在上一步未恢复播放时传true——数据刷新分支(歌单变更重读SP)
+        // 任何情况都要走,否则歌单编辑保存后返回本页不生效、要重启才刷新
+        if (fragmentShown) {
+            viewModel.checkVideo(true, !recoveredByVisibility)
         }
     }
 

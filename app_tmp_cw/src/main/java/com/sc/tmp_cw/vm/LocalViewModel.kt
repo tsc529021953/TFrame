@@ -145,12 +145,11 @@ class LocalViewModel @Inject constructor(val spManager: SharedPreferencesManager
             .setBandwidthMeter(bandwidthMeter)
             .build()
         player?.playWhenReady = false
-        
-        // 重建播放器，重置所有恢复计数器
-        totalRecoveryAttempts = 0
-        idleRetryCount = 0
-        consecutiveBufferTimeouts = 0
-        
+
+        // 注意:这里不能重置totalRecoveryAttempts等恢复计数器——handleSurfaceError
+        // 每轮恢复都会调本方法,清零会让全局熔断(防坏文件无限重建播放器)永远打不到
+        // 上限;计数器只由"播放成功"(STATE_READY回调)统一重置
+
         // 如果有外部监听器，重新绑定
         rebindPlayerListener()
         

@@ -8,6 +8,7 @@ import com.nbhope.lib_frame.base.BaseBindingFragment
 import com.nbhope.lib_frame.base.BaseViewModel
 import com.nbhope.lib_frame.dialog.PersonalTipDialog
 import com.nbhope.lib_frame.utils.HandleClick
+import com.sc.tmp_cw.MainActivity
 import com.sc.tmp_cw.R
 import com.sc.tmp_cw.constant.MessageConstant
 import com.sc.tmp_cw.databinding.FragmentInteractiveBinding
@@ -49,7 +50,7 @@ class InteractiveGuideFragment: BaseBindingFragment<FragmentInteractiveGuideBind
                     InteractiveFragment.iFragment?.clicked()
                 }.show(
                         activity!!.supportFragmentManager,
-                        "personalTipDialog"
+                        MainActivity.TAG_PASSWORD_DIALOG
                 )
             }
         }

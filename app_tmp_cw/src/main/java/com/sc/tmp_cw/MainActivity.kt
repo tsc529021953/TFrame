@@ -15,8 +15,8 @@ import android.content.res.Resources
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
-import androidx.databinding.Observable
 import androidx.drawerlayout.widget.DrawerLayout
+import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavController
 import androidx.navigation.fragment.NavHostFragment
 import com.alibaba.android.arouter.launcher.ARouter
@@ -35,11 +35,11 @@ import com.sc.tmp_cw.service.TmpServiceImpl
 import com.sc.tmp_cw.utils.FlavorConfigUtil
 import com.sc.tmp_cw.vm.MainViewModel
 import com.sc.tmp_cw.weight.KeepStateNavigator
-import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.jessyan.autosize.AutoSizeCompat
+import me.jessyan.autosize.AutoSizeConfig
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -79,6 +79,10 @@ class MainActivity : BaseBindingActivity<ActivityMainBinding, MainViewModel>(), 
         const val TAG_HOME = "TAG_HOME"
         const val TAG_BACK = "TAG_BACK"
 
+        /** 挂在MainActivity FM上的密码弹窗tag(InteractiveGuideFragment弹出,
+         *  自动回主页时需按此tag关掉,防止弹窗残留到主页) */
+        const val TAG_PASSWORD_DIALOG = "personalTipDialog"
+
         const val REQUEST_CODE = 10085
 
         var PERMISSIONS = arrayListOf(
@@ -105,16 +109,29 @@ class MainActivity : BaseBindingActivity<ActivityMainBinding, MainViewModel>(), 
      * AndroidAutoSize 自动模式只在 Activity 创建时适配一次;MainActivity 是常驻
      * singleTask 宿主,车机冷启动时显示参数就绪晚于进程启动的话,错误的 density
      * 不会再被刷新(所有互动页 fragment 都在本页内,不会触发重建)。
-     * 这里在每次资源访问时重新适配,显示就绪后(库的 onConfigurationChanged
-     * 会更新缓存屏宽)自动恢复正确密度。
+     * 这里按屏幕缓存变化重新适配:缓存与上次适配时一致就直接跳过,
+     * 每次都重跑会在布局中途翻转 density(部分 view 新旧密度混测导致错位),
+     * 且 getResources 调用频率极高,重复适配是纯开销。
      * 注意:autoConvertDensity 要求主线程,需挡掉子线程的 getResources() 调用。
      */
+    private var lastAdaptScreenWidth = 0
+    private var lastAdaptScreenHeight = 0
+
     override fun getResources(): Resources {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            try {
-                AutoSizeCompat.autoConvertDensityOfGlobal(super.getResources())
-            } catch (e: Exception) {
-                Timber.e(e, "autoConvertDensityOfGlobal fail")
+            val config = AutoSizeConfig.getInstance()
+            // 首次调用(0,0)必然不等,天然覆盖启动时的第一次适配
+            if (config.screenWidth != lastAdaptScreenWidth || config.screenHeight != lastAdaptScreenHeight) {
+                lastAdaptScreenWidth = config.screenWidth
+                lastAdaptScreenHeight = config.screenHeight
+                try {
+                    AutoSizeCompat.autoConvertDensityOfGlobal(super.getResources())
+                } catch (e: Exception) {
+                    // 失败则复位标记,下次getResources仍会重试,与原逐次调用语义一致
+                    lastAdaptScreenWidth = 0
+                    lastAdaptScreenHeight = 0
+                    Timber.e(e, "autoConvertDensityOfGlobal fail")
+                }
             }
         }
         return super.getResources()
@@ -134,6 +151,13 @@ class MainActivity : BaseBindingActivity<ActivityMainBinding, MainViewModel>(), 
     var timerHandler: TimerHandler? = null
 
     var drawLayoutTimerHandler: TimerHandler? = null
+
+    /**
+     * 后台期间收到的回主页请求标记。
+     * 详情页/到站播报盖住本Activity时(onSaveInstanceState已执行),FragmentManager拒绝
+     * commitNow,导航必然抛异常;置true等onResume补执行,避免回主页与按钮恢复双双丢失
+     */
+    private var pendingHome = false
 
     private var listener = androidx.lifecycle.Observer<Any> {
         it as RemoteMessageEvent
@@ -184,6 +208,11 @@ class MainActivity : BaseBindingActivity<ActivityMainBinding, MainViewModel>(), 
         checkSpeed()
         timerHandler?.start()
         TmpServiceDelegate.service()?.hideFloat(0)
+        // 补执行后台期间挂起的回主页请求(来源见home()注释)
+        if (pendingHome) {
+            Timber.i("onResume: 执行延迟的回主页请求")
+            doHome()
+        }
     }
 
     override fun subscribeUi() {
@@ -196,17 +225,10 @@ class MainActivity : BaseBindingActivity<ActivityMainBinding, MainViewModel>(), 
 //            marqueeFactory.setData(datas)
 //            binding.titleLy2.stationTv.setMarqueeFactory(marqueeFactory)
 //            binding.titleLy2.stationTv.startFlipping()
-            TmpServiceDelegate.service()!!.stationObs.addOnPropertyChangedCallback(object : Observable.OnPropertyChangedCallback() {
-                override fun onPropertyChanged(p0: Observable?, p1: Int) {
-                    Timber.i("stationObs ${TmpServiceDelegate.service()!!.stationObs.get()}")
-                    if (!HopeUtils.isDestroy(this@MainActivity)) {
-                        this@MainActivity.runOnUiThread {
-                            binding.titleLy2.stationTv.setText(TmpServiceDelegate.service()!!.stationObs.get())
-                        }
-                    }
-                }
-
-            })
+            // 站点文本更新走databinding:activity_main的include已传app:service,
+            // module_title_info内绑定@{service.stationObs}自动刷新;
+            // 不再手工addOnPropertyChangedCallback——那会强持已销毁Activity且
+            // onDestroy不移除,Activity重建一次就泄漏一整棵View树
         }
         binding.vm = viewModel
         initParam()
@@ -460,17 +482,27 @@ class MainActivity : BaseBindingActivity<ActivityMainBinding, MainViewModel>(), 
             try {
                 home()
             } catch (e: Exception) {
-                if (HopeUtils.isDestroy(this@MainActivity)) return@runOnUiThread
-                GlobalScope.launch {
-                    delay(100)
-                    homeDelay()
-                }
+                // home()内部已自行兜底(未恢复则挂pendingHome),这里仅记录,不再重试
+                Timber.e(e, "homeDelay: home() threw unexpectedly")
             }
         }
 
     }
 
     override fun home() {
+        // CMD_BACK_HOME通常来自详情页/播报页定时器finish的同步分发,执行时本Activity
+        // 可能还没onResume(处于stopped态),此时commitNow会抛IllegalStateException;
+        // 非RESUMED一律挂起,等onResume补执行
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            pendingHome = true
+            Timber.i("home() deferred: activity not resumed, pending until onResume")
+            return
+        }
+        doHome()
+    }
+
+    private fun doHome() {
+        pendingHome = false
         try {
             navController.navigate(R.id.navigation_local, null)
             if (FlavorConfigUtil.isFlavorB())  binding.titleLy2.logoLy.visibility = View.VISIBLE

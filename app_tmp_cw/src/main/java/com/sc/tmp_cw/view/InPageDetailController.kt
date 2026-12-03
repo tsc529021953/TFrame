@@ -56,6 +56,13 @@ class InPageDetailController(
     /** 飞行图片(独立放大层) */
     private var flyIv: ImageView? = null
 
+    /**
+     * 大图就绪监听(等drawable出现的第一帧再开始交叉渐变/移除飞行层)。
+     * reset()时若大图还没到(Glide.clear后永不到),必须显式移除,
+     * 否则listener永久残留并持有已移除的fly视图引用
+     */
+    private var imageReadyListener: ViewTreeObserver.OnPreDrawListener? = null
+
     /** 浮层打开时间点,用于正文浮现不早于飞行落位 */
     private var shownAt = 0L
 
@@ -244,6 +251,8 @@ class InPageDetailController(
     /** 直接收起浮层,不播动画(页面切走/定时器到达) */
     fun reset() {
         cancelAnims()
+        // 大图未到时挂着的就绪监听一并摘除,见imageReadyListener注释
+        detachImageReadyListener()
         views.rootLy.animate().cancel()
         views.iv.animate().cancel()
         flyIv?.let { removeFlyView(it) }
@@ -278,14 +287,15 @@ class InPageDetailController(
             crossFade(fly)
             return
         }
-        views.iv.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 if (views.iv.drawable == null) return true
-                views.iv.viewTreeObserver.removeOnPreDrawListener(this)
+                detachImageReadyListener()
                 if (flyIv === fly) crossFade(fly)
                 return true
             }
-        })
+        }
+        attachImageReadyListener(listener)
     }
 
     /**
@@ -320,14 +330,27 @@ class InPageDetailController(
             removeFlyView(fly)
             return
         }
-        views.iv.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 if (views.iv.drawable == null) return true
-                views.iv.viewTreeObserver.removeOnPreDrawListener(this)
+                detachImageReadyListener()
                 if (flyIv === fly) removeFlyView(fly)
                 return true
             }
-        })
+        }
+        attachImageReadyListener(listener)
+    }
+
+    /** 注册就绪监听前先摘掉旧实例,避免同字段覆盖导致旧listener成为孤儿 */
+    private fun attachImageReadyListener(listener: ViewTreeObserver.OnPreDrawListener) {
+        detachImageReadyListener()
+        imageReadyListener = listener
+        views.iv.viewTreeObserver.addOnPreDrawListener(listener)
+    }
+
+    private fun detachImageReadyListener() {
+        imageReadyListener?.let { views.iv.viewTreeObserver.removeOnPreDrawListener(it) }
+        imageReadyListener = null
     }
 
     private fun removeFlyView(fly: ImageView) {

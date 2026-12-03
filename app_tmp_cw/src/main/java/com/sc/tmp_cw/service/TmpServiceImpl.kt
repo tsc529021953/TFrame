@@ -330,6 +330,13 @@ class TmpServiceImpl : ITmpService, Service() {
 
     }
 
+    /**
+     * 重建网络线程。加同步:initAppData回调跑在IO协程、NetworkCallback.onAvailable
+     * 跑在系统回调线程,两个入口可并发进入;不加锁会同时通过判空各自建一套线程
+     * (MulticastSocket默认SO_REUSEADDR同端口双绑不报错),组播报文被重复处理。
+     * release()同步加锁,防止与onDestroy的清理交错。
+     */
+    @Synchronized
     override fun reBuild() {
         try {
             release()
@@ -409,16 +416,23 @@ class TmpServiceImpl : ITmpService, Service() {
         return ""
     }
 
+    /** 同步原因见reBuild()注释(与reBuild/onDestroy的清理互斥) */
+    @Synchronized
     private fun release() {
-        comThread?.stop()
-        comThread?.close()
+        // 注意:不能调stop()——BaseNetThread未覆写stop,会解析到Thread.stop(),
+        // Android上直接抛UnsupportedOperationException,导致release在第一句中断,
+        // close()(置isRun+关socket唤醒receive)才是唯一有效的协作停止路径
+        try {
+            comThread?.close()
+        } catch (e: Exception) {
+            Timber.e("comThread close fail ${e.message}")
+        }
         comThread = null
 
         // 释放武汉协议资源
         stopHeartbeat()
         stopTcpClient()
         try {
-            wuhanUdpThread?.stop()
             wuhanUdpThread?.close()
         } catch (e: Exception) {
             Timber.e("wuhanUdpThread close fail ${e.message}")
